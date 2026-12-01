@@ -200,7 +200,7 @@ sidebar <- shinydashboardPlus::dashboardSidebar(
         addIdToMenuItem('Sources', 'menu-sources');
         addIdToMenuItem('Authors', 'menu-authors');
         addIdToMenuItem('Documents', 'menu-documents');
-        addIdToMenuItem('Clustering', 'menu-clustering');
+        addIdToMenuItem('Coupling', 'menu-coupling');
         addIdToMenuItem('Conceptual Structure', 'menu-conceptual');
         addIdToMenuItem('Intellectual Structure', 'menu-intellectual');
         addIdToMenuItem('Social Structure', 'menu-social');
@@ -478,6 +478,11 @@ sidebar <- shinydashboardPlus::dashboardSidebar(
         icon = icon("chevron-right", lib = "glyphicon")
       ),
       menuSubItem(
+        "Authors' Dominance",
+        tabName = "authorsDominance",
+        icon = icon("chevron-right", lib = "glyphicon")
+      ),
+      menuSubItem(
         "Authors' Local Impact",
         tabName = "authorImpact",
         icon = icon("chevron-right", lib = "glyphicon")
@@ -597,19 +602,6 @@ sidebar <- shinydashboardPlus::dashboardSidebar(
       "SYNTHESIS"
     ),
 
-    # Clustering - will get ID 'menu-clustering' via JavaScript (hidden initially)
-    # menuItem(
-    #   "Clustering",
-    #   tabName = "clustering",
-    #   icon = fa_i(name = "spinner"),
-    #   startExpanded = FALSE,
-    #   menuSubItem(
-    #     "Clustering by Coupling",
-    #     tabName = "coupling",
-    #     icon = icon("chevron-right", lib = "glyphicon")
-    #   )
-    # ),
-
     # Conceptual Structure - will get ID 'menu-conceptual' via JavaScript (hidden initially)
     menuItem(
       "Conceptual Structure",
@@ -672,6 +664,19 @@ sidebar <- shinydashboardPlus::dashboardSidebar(
       menuSubItem(
         "Countries' Collaboration World Map",
         tabName = "collabWorldMap",
+        icon = icon("chevron-right", lib = "glyphicon")
+      )
+    ),
+
+    # Coupling - will get ID 'menu-coupling' via JavaScript (hidden initially)
+    menuItem(
+      "Coupling",
+      tabName = "couplingMenu",
+      icon = fa_i(name = "link"),
+      startExpanded = FALSE,
+      menuSubItem(
+        "Bibliographic Coupling",
+        tabName = "couplingNetwork",
         icon = icon("chevron-right", lib = "glyphicon")
       )
     ),
@@ -990,7 +995,9 @@ body <- dashboardBody(
                   class = "citation-text",
                   "Aria, M., & Cuccurullo, C. (2017). ",
                   tags$a(
-                    strong("bibliometrix: An R-tool for comprehensive science mapping analysis. "),
+                    strong(
+                      "bibliometrix: An R-tool for comprehensive science mapping analysis. "
+                    ),
                     href = "https://doi.org/10.1016/j.joi.2017.08.007",
                     target = "_blank",
                     class = "citation-link"
@@ -1002,7 +1009,9 @@ body <- dashboardBody(
                   class = "citation-text",
                   "Aria, M., Cuccurullo, C., D'Aniello, L., & Spano, M. (2026). ",
                   tags$a(
-                    strong("Biblioshiny and the SAAS Workflow: An integrated framework for transparent and reproducible science mapping. A demonstration through the replication of a study. "),
+                    strong(
+                      "Biblioshiny and the SAAS Workflow: An integrated framework for transparent and reproducible science mapping. A demonstration through the replication of a study. "
+                    ),
                     href = "https://doi.org/10.1016/j.joi.2026.101837",
                     target = "_blank",
                     class = "citation-link"
@@ -1014,7 +1023,9 @@ body <- dashboardBody(
                   class = "citation-text",
                   "Aria, M., & Cuccurullo, C. (2026). ",
                   tags$a(
-                    strong("Science Mapping Analysis - A primer with Biblioshiny. "),
+                    strong(
+                      "Science Mapping Analysis - A primer with Biblioshiny. "
+                    ),
                     href = "https://book.bibliometrix.org",
                     target = "_blank",
                     class = "citation-link"
@@ -1806,6 +1817,11 @@ body <- dashboardBody(
                     "Longest Common Substring" = "lcs"
                   ),
                   selected = "jw"
+                ),
+                checkboxInput(
+                  "refMatch_mergeEditions",
+                  "Count editions of a work as one (same title, years further apart)",
+                  value = FALSE
                 ),
 
                 hr(),
@@ -4198,6 +4214,131 @@ body <- dashboardBody(
                     10,
                     br(),
                     HTML(helpContent()$lotkaLaw)
+                  ),
+                  column(1)
+                )
+              )
+            )
+          )
+        )
+      )
+    ),
+    ##### authors dominance ----
+    tabItem(
+      "authorsDominance",
+      fluidPage(
+        fluidRow(
+          column(
+            8,
+            h3(strong("Authors' Dominance"), align = "center")
+          ),
+          div(
+            style = style_bttn,
+            title = t_run,
+            column(
+              1,
+              do.call(
+                "actionBttn",
+                c(
+                  run_bttn,
+                  list(
+                    inputId = "applyDominance"
+                  )
+                )
+              )
+            )
+          ),
+          div(
+            style = style_bttn,
+            title = t_report,
+            column(
+              1,
+              do.call(
+                "actionBttn",
+                c(
+                  report_bttn,
+                  list(
+                    inputId = "reportDominance"
+                  )
+                )
+              )
+            )
+          ),
+          div(
+            style = style_bttn,
+            title = t_export,
+            column(
+              1,
+              do.call(
+                "downloadBttn",
+                c(
+                  export_bttn,
+                  list(
+                    outputId = "DOMplot.save"
+                  )
+                )
+              )
+            )
+          ),
+          div(
+            column(
+              1,
+              dropdown(
+                h4(strong("Options: ")),
+                br(),
+                div(
+                  style = "background-color: #f8f9fa; padding: 15px; border-radius: 8px; margin-bottom: 15px;",
+                  h5(
+                    strong("Main Configuration"),
+                    style = "color: #2c3e50; margin-bottom: 10px;"
+                  ),
+                  numericInput(
+                    "dominanceK",
+                    label = ("Number of Authors"),
+                    value = 20,
+                    min = 1
+                  )
+                ),
+                style = "gradient",
+                right = TRUE,
+                animate = TRUE,
+                circle = TRUE,
+                tooltip = tooltipOptions(title = "Options"),
+                color = "primary",
+                icon = icon("sliders"),
+                width = "300px"
+              )
+            ),
+            style = style_opt
+          )
+        ),
+        fluidRow(
+          tabsetPanel(
+            type = "tabs",
+            tabPanel(
+              "Plot",
+              shinycssloaders::withSpinner(plotlyOutput(
+                outputId = "dominancePlot",
+                height = "75vh",
+                width = "98.9%"
+              ))
+            ),
+            tabPanel(
+              "Table",
+              shinycssloaders::withSpinner(uiOutput(
+                outputId = "dominanceTable"
+              ))
+            ),
+            tabPanel(
+              "Info & References",
+              icon = icon("info-circle"),
+              fluidPage(
+                fluidRow(
+                  column(1),
+                  column(
+                    10,
+                    br(),
+                    HTML(helpContent()$authorsDominance)
                   ),
                   column(1)
                 )
@@ -7499,6 +7640,130 @@ body <- dashboardBody(
       )
     ),
     #### Conceptual Structure ----
+    ##### coupling network ----
+    tabItem(
+      "couplingNetwork",
+      fluidPage(
+        fluidRow(
+          column(10, h3(strong("Bibliographic Coupling"), align = "center")),
+          div(
+            style = style_bttn, title = t_run,
+            column(1, do.call("actionBttn", c(run_bttn, list(inputId = "applyCpl"))))
+          ),
+          div(
+            column(
+              1,
+              dropdown(
+                h4(strong("Network Options"), style = "color: #2c3e50; margin-top: 0;"),
+                br(),
+                div(
+                  style = "background-color: #f0f4f8; padding: 12px; border-radius: 8px; margin-bottom: 12px; border-left: 3px solid #3c8dbc;",
+                  h6(strong("Method Parameters"), style = "color: #34495e; margin-bottom: 10px; margin-top: 0;"),
+                  selectInput(
+                    "cplField",
+                    label = strong("Coupling unit"),
+                    choices = c(
+                      "Documents (by references)" = "references",
+                      "Authors" = "authors",
+                      "Sources" = "sources"
+                    ),
+                    selected = "references"
+                  ),
+                  fluidRow(
+                    column(6, selectInput("cpllayout", label = strong("Network Layout"),
+                      choices = c("Automatic layout" = "auto", "Circle" = "circle",
+                        "Fruchterman & Reingold" = "fruchterman", "Kamada & Kawai" = "kamada",
+                        "MultiDimensional Scaling" = "mds", "Sphere" = "sphere", "Star" = "star"),
+                      selected = "auto")),
+                    column(6, selectInput("cplCluster", label = strong("Clustering Algorithm"),
+                      choices = c("None" = "none", "Edge Betweenness" = "edge_betweenness",
+                        "InfoMap" = "infomap", "Leading Eigenvalues" = "leading_eigen",
+                        "Leiden" = "leiden", "Louvain" = "louvain", "Spinglass" = "spinglass",
+                        "Walktrap" = "walktrap"), selected = "louvain"))
+                  ),
+                  fluidRow(
+                    column(6, selectInput("cplnormalize", label = strong("Normalization Method"),
+                      choices = c("None" = "none", "Association" = "association", "Jaccard" = "jaccard",
+                        "Salton" = "salton", "Inclusion" = "inclusion", "Equivalence" = "equivalence"),
+                      selected = "association")),
+                    column(6, numericInput("cpl.repulsion", label = strong("Community Repulsion"),
+                      min = 0, max = 1, value = 0.1, step = 0.1))
+                  ),
+                  fluidRow(
+                    column(6, numericInput("cplNodes", label = "Number of Nodes", min = 5, max = 1000, value = 50, step = 1)),
+                    column(6, numericInput("cplLabels", label = "Number of Labels", min = 0, max = 1000, value = 1000, step = 1))
+                  ),
+                  fluidRow(
+                    column(6, numericInput("cpledges.min", label = "Min. number of edges", min = 0, max = 50, value = 1, step = 1)),
+                    column(6, selectInput("cpl.isolates", label = strong("Remove Isolated Nodes"),
+                      choices = c("Yes" = "yes", "No" = "no"), selected = "yes"))
+                  )
+                ),
+                div(
+                  style = "background-color: #e8f5e9; padding: 12px; border-radius: 8px; margin-bottom: 6px; border-left: 3px solid #4caf50;",
+                  h6(strong("Graphical Parameters"), style = "color: #34495e; margin-bottom: 10px; margin-top: 0;"),
+                  fluidRow(
+                    column(6, numericInput("cpllabelsize", label = "Label size", min = 0, max = 20, value = 3, step = 1)),
+                    column(6, selectInput("cpllabel.cex", label = strong("Scale label by degree"),
+                      choices = c("Yes" = "Yes", "No" = "No"), selected = "Yes"))
+                  ),
+                  fluidRow(
+                    column(6, numericInput("cpledgesize", label = "Edge size", min = 0, max = 5, value = 1, step = 1)),
+                    column(6, numericInput("cplAlpha", label = "Opacity", min = 0, max = 1, value = 0.7, step = 0.05))
+                  ),
+                  fluidRow(
+                    column(6, selectInput("cpl.shape", label = strong("Node shape"),
+                      choices = c("Dot" = "dot", "Square" = "square", "Triangle" = "triangle",
+                        "Star" = "star", "Box" = "box"), selected = "dot")),
+                    column(6, selectInput("cpl.curved", label = strong("Curved edges"),
+                      choices = c("No" = "No", "Yes" = "Yes"), selected = "No"))
+                  )
+                ),
+                right = TRUE,
+                animate = TRUE,
+                circle = TRUE,
+                style = "gradient",
+                tooltip = tooltipOptions(title = "Options"),
+                color = "primary",
+                icon = icon("sliders"),
+                width = "320px"
+              )
+            ),
+            style = style_opt
+          )
+        ),
+        fluidRow(
+          tabsetPanel(
+            id = "tabsCpl", type = "tabs",
+            tabPanel("Network",
+              shinycssloaders::withSpinner(visNetworkOutput("CPLPlot", height = "75vh"))),
+            tabPanel("Clusters",
+              shinycssloaders::withSpinner(uiOutput("CPLTable"))),
+            tabPanel(
+              title = tagList(
+                icon("microchip"),
+                tags$span(strong("Biblio AI"), style = "margin-left: 5px;")
+              ),
+              fluidPage(fluidRow(column(
+                12,
+                br(),
+                shinycssloaders::withSpinner(
+                  htmlOutput("CPLGeminiUI"),
+                  caption = HTML("<br><strong>Thinking...</strong>"),
+                  image = "ai_small2.gif",
+                  color = "#466fc4"
+                )
+              )))
+            ),
+            tabPanel("Info & References", icon = icon("info-circle"),
+              fluidPage(fluidRow(column(1), column(10, br(),
+                HTML(helpContent()$coupling)),
+                column(1)))
+            )
+          )
+        )
+      )
+    ),
     ##### co-occurrence network ----
     tabItem(
       "coOccurenceNetwork",
@@ -8440,7 +8705,7 @@ body <- dashboardBody(
                           style = "padding-left: 8px;",
                           numericInput(
                             "TMfreq",
-                            label = "Min Cluster Frequency (per thousand docs)",
+                            label = "Min Term Frequency (per thousand docs)",
                             value = 5,
                             min = 1,
                             max = 100,
@@ -8867,7 +9132,7 @@ body <- dashboardBody(
                           style = "padding-left: 8px;",
                           numericInput(
                             "fTE",
-                            label = "Min Cluster Frequency (per thousand docs)",
+                            label = "Min Term Frequency (per thousand docs)",
                             value = 5,
                             min = 1,
                             max = 100,
@@ -8880,7 +9145,7 @@ body <- dashboardBody(
                   div(
                     style = "background-color: #e8f5e9; padding: 12px; border-radius: 5px; margin-bottom: 10px;",
                     h6(
-                      strong("Weight Parameters"),
+                      strong("Lineage Parameters"),
                       style = "color: #2e7d32; margin-bottom: 10px;"
                     ),
                     fluidRow(
@@ -8890,7 +9155,7 @@ body <- dashboardBody(
                           style = "padding-left: 8px;",
                           numericInput(
                             "TEalpha",
-                            label = "\u{03B1} Parameter (Balancing Occurrence vs. Centrality)",
+                            label = "\u{03B1} (Coverage vs. Structural Relevance)",
                             value = 0.5,
                             min = 0,
                             max = 1,
@@ -8904,11 +9169,27 @@ body <- dashboardBody(
                           style = "padding-left: 8px;",
                           numericInput(
                             "minFlowTE",
-                            label = "Min Weight Index",
+                            label = "Min Lineage Strength (\u{03B8})",
                             value = 0.1,
-                            min = 0.02,
+                            min = 0,
                             max = 1,
-                            step = 0.02
+                            step = 0.01
+                          )
+                        )
+                      )
+                    ),
+                    fluidRow(
+                      column(
+                        6,
+                        div(
+                          style = "padding-left: 8px;",
+                          numericInput(
+                            "TEtopK",
+                            label = "Top-k Successors per Theme",
+                            value = 2,
+                            min = 0,
+                            max = 10,
+                            step = 1
                           )
                         )
                       )
@@ -9018,6 +9299,13 @@ body <- dashboardBody(
                   "Map",
                   shinycssloaders::withSpinner(plotlyOutput(
                     outputId = "TEPlot",
+                    height = "75vh"
+                  ))
+                ),
+                tabPanel(
+                  "Layers",
+                  shinycssloaders::withSpinner(plotlyOutput(
+                    outputId = "TELayersPlot",
                     height = "75vh"
                   ))
                 ),
@@ -9762,6 +10050,24 @@ body <- dashboardBody(
                           ),
                           selected = "louvain"
                         )
+                      )
+                    )
+                  ),
+                  fluidRow(
+                    column(
+                      12,
+                      selectInput(
+                        "citnormalize",
+                        label = strong("Normalization Method"),
+                        choices = c(
+                          "None" = "none",
+                          "Association" = "association",
+                          "Jaccard" = "jaccard",
+                          "Salton" = "salton",
+                          "Inclusion" = "inclusion",
+                          "Equivalence" = "equivalence"
+                        ),
+                        selected = "salton"
                       )
                     )
                   ),

@@ -1,4 +1,4 @@
-# scripts/build_windows.ps1
+﻿# scripts/build_windows.ps1
 # Build the onedir launcher (run_bibliometrix.exe + _internal) and Inno Setup installer.
 #
 # Prerequisites:
@@ -16,7 +16,9 @@
 param(
     [switch]$SkipBake,
     [switch]$SkipInstaller,
-    [switch]$EnableOpenBLAS
+    [switch]$EnableOpenBLAS,
+    # Copy exe + _internal to the repo root (often fails on Google Drive — use python run_bibliometrix.py instead).
+    [switch]$StageToRepoRoot
 )
 
 $ErrorActionPreference = "Stop"
@@ -72,6 +74,94 @@ function Find-Rscript {
     return $null
 }
 
+function Invoke-Robocopy {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Source,
+        [Parameter(Mandatory)]
+        [string]$Destination,
+        [string[]]$ExtraArgs = @()
+    )
+    $robocopy = Join-Path $env:SystemRoot "System32\robocopy.exe"
+    if (-not (Test-Path -LiteralPath $robocopy)) {
+        throw "robocopy.exe not found at $robocopy"
+    }
+    $allArgs = @($Source, $Destination) + $ExtraArgs + @("/NFL", "/NDL", "/NJH", "/NJS", "/NC", "/NS")
+    & $robocopy @allArgs
+    # 0–7 = success (including “extra files” / copies made).
+    if ($LASTEXITCODE -ge 8) {
+        throw "robocopy failed with exit code $LASTEXITCODE (from '$Source' to '$Destination')."
+    }
+}
+
+function Test-PathSafe {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+    try {
+        return Test-Path -LiteralPath $Path
+    } catch {
+        return $true
+    }
+}
+
+function Remove-DirectoryRobust {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+    if (-not (Test-PathSafe $Path)) {
+        return
+    }
+    $empty = Join-Path $env:TEMP ("bibliometrix-empty-{0}" -f [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $empty -Force | Out-Null
+    try {
+        Invoke-Robocopy -Source $empty -Destination $Path -ExtraArgs @("/MIR", "/R:3", "/W:2")
+        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+    } finally {
+        Remove-Item -LiteralPath $empty -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-PathSafe $Path) {
+        throw @"
+Could not remove '$Path'.
+Close Bibliometrix Desktop / any run_bibliometrix.exe from this folder, pause Google Drive sync if the repo is on Drive, then re-run the build.
+"@
+    }
+}
+
+function Clear-StagedInternal {
+    param(
+        [Parameter(Mandatory)]
+        [string]$InternalRoot
+    )
+    Remove-DirectoryRobust -Path $InternalRoot
+}
+
+function Rename-StagedInternalIfPresent {
+    param(
+        [Parameter(Mandatory)]
+        [string]$InternalRoot
+    )
+    if (-not (Test-PathSafe $InternalRoot)) {
+        return
+    }
+    $parent = Split-Path $InternalRoot -Parent
+    $staleName = "_internal.stale.{0}" -f (Get-Date -Format "yyyyMMddHHmmss")
+    Write-Host "==> Renaming locked _internal to $staleName (you can delete it later)..."
+    Rename-Item -LiteralPath $InternalRoot -NewName $staleName -ErrorAction Stop
+}
+
+function Stop-LauncherHoldingRepo {
+    $stopScript = Join-Path $Root "stop_bibliometrix.ps1"
+    if (-not (Test-Path -LiteralPath $stopScript)) {
+        return
+    }
+    Write-Host "==> Stopping processes using the staged launcher (this repo)..."
+    & powershell -ExecutionPolicy Bypass -File $stopScript -AppDir ([string]$Root)
+    Start-Sleep -Seconds 2
+}
+
 $Rscript = Find-Rscript
 if (-not $Rscript) {
     throw @"
@@ -106,10 +196,16 @@ Write-Host "==> Installing/upgrading PyInstaller..."
 python -m pip install --upgrade -r (Join-Path $Root "requirements-build.txt")
 
 Write-Host "==> Building onedir launcher (run_bibliometrix.exe + _internal)..."
-$distAppDir = Join-Path $Root "dist\run_bibliometrix"
+# Build on a local disk — PyInstaller + _internal on Google Drive often hit "Access is denied".
+$localBuildRoot = Join-Path $env:LOCALAPPDATA "BibliometrixDesktop\pyinstaller"
+$pyDistDir = Join-Path $localBuildRoot "dist"
+$pyWorkDir = Join-Path $localBuildRoot "build"
+New-Item -ItemType Directory -Force -Path $pyDistDir, $pyWorkDir | Out-Null
+$distAppDir = Join-Path $pyDistDir "run_bibliometrix"
 $exeBuilt = Join-Path $distAppDir "run_bibliometrix.exe"
 $exeRoot = Join-Path $Root "run_bibliometrix.exe"
 $internalRoot = Join-Path $Root "_internal"
+Write-Host "PyInstaller output: $distAppDir"
 
 python -m PyInstaller `
     --noconfirm `
@@ -118,19 +214,34 @@ python -m PyInstaller `
     --noconsole `
     --name run_bibliometrix `
     --icon (Join-Path $Root "app_icon.ico") `
+    --distpath $pyDistDir `
+    --workpath $pyWorkDir `
+    --specpath $localBuildRoot `
     (Join-Path $Root "run_bibliometrix.py")
 
 if (-not (Test-Path $exeBuilt)) {
     throw "PyInstaller did not produce $exeBuilt"
 }
 
-# Stage next to R-Portable so local testing and Inno use the same layout.
-if (Test-Path $internalRoot) {
-    Remove-Item -LiteralPath $internalRoot -Recurse -Force
+if ($StageToRepoRoot) {
+    Write-Host "==> Staging launcher next to R-Portable at repo root (-StageToRepoRoot)..."
+    Stop-LauncherHoldingRepo
+    try {
+        Clear-StagedInternal -InternalRoot $internalRoot
+    } catch {
+        Write-Warning $_.Exception.Message
+        Rename-StagedInternalIfPresent -InternalRoot $internalRoot
+    }
+    if (Test-PathSafe $exeRoot) {
+        Remove-Item -LiteralPath $exeRoot -Force -ErrorAction Stop
+    }
+    Invoke-Robocopy -Source $distAppDir -Destination ([string]$Root) -ExtraArgs @("run_bibliometrix.exe", "/R:3", "/W:2")
+    Invoke-Robocopy -Source (Join-Path $distAppDir "_internal") -Destination $internalRoot -ExtraArgs @("/E", "/R:3", "/W:2")
+    Write-Host "Staged launcher at $exeRoot (with _internal\)"
+} else {
+    Write-Host "Launcher built at $exeBuilt"
+    Write-Host "Local test: python run_bibliometrix.py   (from repo root; uses R-Portable there)"
 }
-Copy-Item -Force $exeBuilt $exeRoot
-Copy-Item -Recurse -Force (Join-Path $distAppDir "_internal") $internalRoot
-Write-Host "Staged launcher at $exeRoot (with _internal\)"
 
 if ($SkipInstaller) {
     Write-Host "==> Skipping Inno Setup (-SkipInstaller)"
@@ -144,7 +255,8 @@ if (-not $iscc) {
 }
 
 Write-Host "==> Compiling installer with $iscc ..."
-& $iscc (Join-Path $Root "installer_config.iss")
+$launcherDirDefine = "/DLauncherDir=$distAppDir"
+& $iscc $launcherDirDefine (Join-Path $Root "installer_config.iss")
 if ($LASTEXITCODE -ne 0) {
     throw "ISCC failed with exit code $LASTEXITCODE"
 }
@@ -157,7 +269,7 @@ if (-not (Test-Path $setup)) {
 
 Write-Host ""
 Write-Host "Build complete:"
-Write-Host "  Launcher : $exeRoot"
+Write-Host "  Launcher : $exeBuilt"
 Write-Host "  Installer: $setup"
 Write-Host ""
 Write-Host "Next: test on a clean Windows account, then upload the installer to GitHub Releases."

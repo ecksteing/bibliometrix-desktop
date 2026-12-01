@@ -1,5 +1,12 @@
 ### COMMON FUNCTIONS ####
 
+## Extent of the logo box on one axis, shared with the package (R/zzz.R).
+## A collection whose values on that axis are all equal -- one year, one
+## document -- has a range of zero: the box collapses to a point, the grid
+## viewport ratio is 0/0, and the plot stops with "missing value where
+## TRUE/FALSE needed" instead of drawing.
+logoDelta <- bibliometrix:::logoDelta
+
 ## Count records in a bibliographic file without full conversion ----
 #' @description Lightweight record counter for bibliographic files.
 #'   Returns the number of publications contained in one or more files
@@ -332,8 +339,9 @@ total_downloads <- function(
     }
   )
 
-  # Se gi\u{00E0} nel tryCatch \u{00E8} tornato "NA", esci subito
-  if (identical(json_text, "NA")) {
+  # tryCatch returns a logical NA when readLines() fails: check_online() calls
+  # a host that answers with an HTTP error reachable, so the read can still fail
+  if (!is.character(json_text)) {
     return(NA)
   }
 
@@ -594,6 +602,109 @@ countryTable <- function(M) {
 }
 
 # LOAD FUNCTIONS -----
+
+# Names of the databases as shown in the "Database" menu.
+uploadDbLabels <- c(
+  isi = "Web of Science (WoS/WoK)",
+  scopus = "Scopus",
+  dimensions = "Dimensions",
+  openalex = "Openalex",
+  openalex_api = "OpenAlex API (via openalexR)",
+  lens = "Lens.org",
+  pubmed = "PubMed",
+  cochrane = "Cochrane Library"
+)
+
+# Recognize an export from its first lines: the Scopus BibTeX header, the WoS
+# plain-text header or BibTeX keys, and the PubMed (MEDLINE) tags. NA otherwise.
+detectExportSource <- function(path, ext) {
+  if (!ext %in% c("bib", "txt", "ciw")) {
+    return(NA_character_)
+  }
+  header <- tryCatch(
+    readLines(path, n = 10, warn = FALSE, encoding = "UTF-8"),
+    error = function(e) character(0)
+  )
+  header <- trimws(sub("^\ufeff", "", header))
+  header <- header[nzchar(header)]
+  if (length(header) == 0) {
+    return(NA_character_)
+  }
+  first <- header[1]
+  if (ext == "bib") {
+    if (identical(tolower(first), "scopus") &&
+        any(grepl("^EXPORT DATE:", header, ignore.case = TRUE))) {
+      return("scopus")
+    }
+    if (grepl("^@[A-Za-z]+\\{\\s*WOS:", first)) {
+      return("isi")
+    }
+    return(NA_character_)
+  }
+  if (grepl("^FN ", first)) {
+    return("isi")
+  }
+  if (grepl("^PMID-", first)) {
+    return("pubmed")
+  }
+  NA_character_
+}
+
+# Check that the uploaded file fits the chosen mode and database. It never
+# changes the user's choice: when the file does not fit, it stops with a
+# message that names the settings to choose. Returns the file extension, taken
+# from the original file name and in lower case.
+checkUploadFormat <- function(inFile, mode, dbsource) {
+  ext <- tolower(tools::file_ext(inFile$name[1]))
+  saved <- c("xlsx", "rdata", "rda", "rds")
+
+  if (!mode %in% c("import", "load")) {
+    stop("Choose 'Import raw file(s)' or 'Load bibliometrix file(s)' first.",
+         call. = FALSE)
+  }
+
+  detected <- detectExportSource(inFile$datapath[1], ext)
+  suggestion <- if (!is.na(detected)) {
+    paste0(
+      "It looks like a ", uploadDbLabels[[detected]], " export: choose ",
+      "'Import raw file(s)' and select '", uploadDbLabels[[detected]],
+      "' as the database."
+    )
+  } else {
+    paste(
+      "To import an export from a database, choose 'Import raw file(s)'",
+      "and select its database."
+    )
+  }
+
+  if (mode == "load") {
+    if (!ext %in% saved) {
+      stop(paste0(
+        "The file format (.", ext, ") is not correct for 'Load bibliometrix ",
+        "file(s)', which opens only collections saved by bibliometrix ",
+        "(.xlsx, .rdata, .rda or .rds). ", suggestion
+      ), call. = FALSE)
+    }
+    return(ext)
+  }
+
+  if (!is.na(detected) && detected != dbsource) {
+    stop(paste0(
+      "The file looks like a ", uploadDbLabels[[detected]], " export, but the ",
+      "selected database is '", uploadDbLabels[[dbsource]], "'. Select '",
+      uploadDbLabels[[detected]], "' as the database and press Start again."
+    ), call. = FALSE)
+  }
+  if (dbsource == "scopus" && !ext %in% c("bib", "csv", "zip")) {
+    stop(paste0(
+      "The file format (.", ext, ") is not correct for Scopus, which is ",
+      "imported from .bib, .csv or .zip exports. Scopus plain-text exports ",
+      "are not supported: export the collection again as BibTeX or CSV."
+    ), call. = FALSE)
+  }
+
+  ext
+}
 
 formatDB <- function(obj) {
   ext <- sub(".*\\.", "", obj[1])
@@ -1237,6 +1348,22 @@ get_all_authors <- function(df, separator = ";") {
 }
 
 
+# The works whose DOI is sent to OpenAlex to find the author: journal articles
+# before proceedings, books and chapters, which OpenAlex often misses or lists
+# without the author, then by DOI as before. Ordering by year or by citations
+# was tried and dropped: on two collections it found the same profiles, and at
+# times a small profile of its own that OpenAlex had not merged.
+authorCardWorks <- function(works, M, n = 5) {
+  works <- dplyr::distinct(works, doi, .keep_all = TRUE)
+  if (!"DT" %in% names(M)) {
+    return(head(works, n))
+  }
+  doi <- toupper(trimws(as.character(M$DI)))
+  type <- toupper(as.character(M$DT))[match(toupper(trimws(works$doi)), doi)]
+  journal <- !is.na(type) & !grepl("PROCEEDING|CONFERENCE|BOOK|CHAPTER", type)
+  head(works[order(!journal, works$doi), ], n)
+}
+
 authorCard <- function(selected_author, values) {
   req(selected_author)
   works_exact <- findAuthorWorks(
@@ -1246,10 +1373,11 @@ authorCard <- function(selected_author, values) {
   ) %>%
     filter(!is.na(doi))
   if (nrow(works_exact) == 0) {
-    return(HTML("No works found for this author.", type = "error"))
+    return(HTML("No works with a DOI found for this author."))
   }
-  author_position <- works_exact$author_position[1]
-  doi <- works_exact$doi[1]
+  # The author is found by name in each work; a work missing from OpenAlex, or
+  # whose OpenAlex authors leave the author out, gives way to the next one
+  works_exact <- authorCardWorks(works_exact, values$M, n = 5)
   on_line <- check_online(method = "http")
 
   if (on_line) {
@@ -1262,18 +1390,31 @@ authorCard <- function(selected_author, values) {
     if (selected_author %in% author_data$AUid) {
       AU_data <- author_data %>% dplyr::filter(AUid == selected_author)
     } else {
-      suppressWarnings(
+      oa_email <- Sys.getenv("openalexR.mailto", unset = "")
+      reasons <- character(0)
+      for (i in seq_len(nrow(works_exact))) {
+        doi <- works_exact$doi[i]
         AU_data <- tryCatch(
-          {
-            oa_email <- Sys.getenv("openalexR.mailto", unset = "")
-            authorBio(author_position = author_position, doi = doi,
-                      mailto = if (nchar(oa_email) > 0) oa_email else NULL)
-          },
-          error = function(e) {
-            NULL
-          }
+          suppressWarnings(authorBio(
+            author_position = works_exact$author_position[i],
+            doi = doi,
+            mailto = if (nchar(oa_email) > 0) oa_email else NULL,
+            author_name = selected_author
+          )),
+          error = function(e) e
         )
-      )
+        if (is.data.frame(AU_data)) {
+          break
+        }
+        # Keep why OpenAlex gave nothing, not a generic message
+        reason <- if (inherits(AU_data, "error")) {
+          conditionMessage(AU_data)
+        } else {
+          "no data returned"
+        }
+        message("Author profile of ", selected_author, " (DOI ", doi, "): ", reason)
+        reasons <- c(reasons, paste0("DOI ", doi, ": ", reason))
+      }
       # check if AUid is a tibble
       if (is.data.frame(AU_data)) {
         author_data <- bind_rows(
@@ -1283,7 +1424,10 @@ authorCard <- function(selected_author, values) {
         )
         values$author_data <- author_data
       } else {
-        return(HTML("No author data found.", type = "error"))
+        return(tags$div(
+          tags$p("Unable to retrieve the author profile from OpenAlex:"),
+          tags$ul(lapply(reasons, tags$li))
+        ))
       }
     }
     # values$author_data <- author_data
@@ -1295,11 +1439,20 @@ authorCard <- function(selected_author, values) {
       max_topics = 20
     )
   } else {
-    card <- HTML(
-      "No internet connection. Unable to fetch author data.",
-      type = "error"
-    )
+    card <- HTML("No internet connection. Unable to fetch author data.")
   }
+}
+
+# Name shown on the Local Profile: the OpenAlex name when the Global Profile
+# retrieved it, otherwise the name in the collection. The Local Profile needs
+# only the collection, so it does not fail with the Global one.
+localAuthorName <- function(author_data, selected_author) {
+  name <- if (is.data.frame(author_data)) {
+    author_data$display_name[author_data$AUid == selected_author]
+  } else {
+    character(0)
+  }
+  if (length(name) == 0 || is.na(name[1])) selected_author else name[1]
 }
 
 create_empty_author_bio_card <- function(
@@ -2597,7 +2750,7 @@ freqPlot <- function(
   string.max = 70
 ) {
   xl <- c(
-    max(xx[, x]) - 0.02 - diff(range(xx[, x])) * 0.125,
+    max(xx[, x]) - 0.02 - logoDelta(xx[, x], frac = 0.125),
     max(xx[, x]) - 0.02
   ) +
     1
@@ -3436,11 +3589,11 @@ AffiliationOverTime <- function(values, n) {
   x <- c(
     min(values$AffOverTime$Year) + 0.02,
     min(values$AffOverTime$Year) + 0.02 +
-      diff(range(values$AffOverTime$Year)) * 0.15
+      logoDelta(values$AffOverTime$Year, frac = 0.15)
   )
   y <- c(
     max(values$AffOverTime$Articles) -
-      diff(range(values$AffOverTime$Articles)) * 0.15,
+      logoDelta(values$AffOverTime$Articles, frac = 0.15),
     max(values$AffOverTime$Articles)
   )
 
@@ -3569,11 +3722,11 @@ CountryOverTime <- function(values, n) {
   x <- c(
     min(values$CountryOverTime$Year) + 0.02,
     min(values$CountryOverTime$Year) + 0.02 +
-      diff(range(values$CountryOverTime$Year)) * 0.15
+      logoDelta(values$CountryOverTime$Year, frac = 0.15)
   )
   y <- c(
     max(values$CountryOverTime$Articles) -
-      diff(range(values$CountryOverTime$Articles)) * 0.15,
+      logoDelta(values$CountryOverTime$Articles, frac = 0.15),
     max(values$CountryOverTime$Articles)
   )
 
@@ -4310,7 +4463,7 @@ intellectualStructure <- function(input, values) {
 
   values$cocitnet <- networkPlot(
     values$NetRefs,
-    normalize = NULL,
+    normalize = if (input$citnormalize == "none") NULL else input$citnormalize,
     Title = values$Title,
     type = input$citlayout,
     size.cex = TRUE,
@@ -4776,7 +4929,8 @@ igraph2vis <- function(
   net,
   shadow = TRUE,
   edgesize = 5,
-  noOverlap = TRUE
+  noOverlap = TRUE,
+  nodeTitles = NULL
 ) {
   LABEL <- igraph::V(g)$name
 
@@ -4875,9 +5029,17 @@ igraph2vis <- function(
 
   vn$nodes <- vn$nodes %>%
     mutate(
-      label = ifelse(label %in% labelToRemove, "", label),
-      title = id
+      label = ifelse(label %in% labelToRemove, "", label)
     )
+  # Node tooltip: default is the node id; callers may pass `nodeTitles`
+  # (a character vector keyed by node id) to show richer HTML tooltips,
+  # falling back to the id whenever a node has no entry.
+  if (is.null(nodeTitles)) {
+    vn$nodes$title <- vn$nodes$id
+  } else {
+    tt <- nodeTitles[as.character(vn$nodes$id)]
+    vn$nodes$title <- ifelse(is.na(tt), as.character(vn$nodes$id), unname(tt))
+  }
   ##
 
   VIS <-
@@ -5180,14 +5342,19 @@ hist2vis <- function(
 
   ## split node tooltips into two strings
   title <- strsplit(stringi::stri_trans_totitle(vn$nodes$title), " ")
+  title[lengths(title) == 0 | is.na(title)] <- "Not Available"
 
   vn$nodes$title <- unlist(lapply(title, function(l) {
-    n <- floor(length(l) / 2)
-    paste0(
-      paste(l[1:n], collapse = " ", sep = ""),
-      "<br>",
-      paste(l[(n + 1):length(l)], collapse = " ", sep = "")
-    )
+    if (length(l) > 1) {
+      n <- floor(length(l) / 2)
+      paste0(
+        paste(l[1:n], collapse = " ", sep = ""),
+        "<br>",
+        paste(l[(n + 1):length(l)], collapse = " ", sep = "")
+      )
+    } else {
+      l
+    }
   }))
 
   vn$nodes <- vn$nodes %>%
@@ -6323,6 +6490,7 @@ dfLabel <- function() {
     "MostLocCitAuthors",
     "AuthorProdOverTime",
     "LotkaLaw",
+    "AuthorsDominance",
     "AuthorLocImpact",
     "MostRelAffiliations",
     "AffOverTime",
@@ -6373,6 +6541,7 @@ dfLabel <- function() {
     "Most Local Cited Authors",
     "Authors Production over Time",
     "Lotkas Law",
+    "Authors Dominance",
     "Authors Local Impact",
     "Most Relevant Affiliations",
     "Affiliations Production over Time",
@@ -6898,13 +7067,14 @@ updateMenuVisibility <- function(session, values) {
     )
   }
 
-  # Intellectual Structure - hide entire menu if no CR
+  # Intellectual Structure and Coupling - hide the entire menus if no CR
   if (!CR) {
     js_code <- paste0(
       js_code,
       "
     $('.sidebar-menu .treeview').each(function() {
-      if ($(this).find('> a > span').first().text().trim() === 'Intellectual Structure') {
+      var t = $(this).find('> a > span').first().text().trim();
+      if (t === 'Intellectual Structure' || t === 'Coupling') {
         $(this).hide();
       }
     });
@@ -6915,7 +7085,8 @@ updateMenuVisibility <- function(session, values) {
       js_code,
       "
     $('.sidebar-menu .treeview').each(function() {
-      if ($(this).find('> a > span').first().text().trim() === 'Intellectual Structure') {
+      var t = $(this).find('> a > span').first().text().trim();
+      if (t === 'Intellectual Structure' || t === 'Coupling') {
         $(this).show();
       }
     });
@@ -6990,7 +7161,7 @@ updateMenuVisibility <- function(session, values) {
     out <- c(out, "Most Local Cited References", "References Spectroscopy")
   }
   if (!isTRUE(CR)) {
-    out <- c(out, "Co-citation Network")
+    out <- c(out, "Co-citation Network", "Bibliographic Coupling")
   }
   if (!(isTRUE(DB_TC) & isTRUE(CR))) {
     out <- c(out, "Historiograph")

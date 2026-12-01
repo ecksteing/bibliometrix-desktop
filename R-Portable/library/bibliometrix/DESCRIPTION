@@ -1,7 +1,7 @@
 Package: bibliometrix
 Type: Package
 Title: Comprehensive Science Mapping Analysis
-Version: 5.5.0
+Version: 5.6.0
 Authors@R: c(
     person(given = "Massimo",
            family = "Aria",
@@ -31,20 +31,21 @@ Encoding: UTF-8
 Depends: R (>= 3.5.0)
 Imports: stats, grDevices, bibliometrixData, contentanalysis (>=
         1.1.0), dimensionsR, dplyr, ca, forcats, ggplot2, ggrepel,
-        httr2, igraph, jsonlite, Matrix, methods, plotly, openalexR,
-        openxlsx, pubmedR (>= 1.0.1), purrr, readr, readxl, rscopus,
-        shiny, shinycssloaders (>= 1.1.0), SnowballC, stringdist,
-        stringi, stringr, tibble, tidyr, tidytext, visNetwork, xml2
+        httr2, igraph (>= 2.1.0), jsonlite, Matrix, methods, plotly,
+        openalexR, openxlsx, pubmedR (>= 1.0.1), purrr, readr, readxl,
+        rscopus, shiny, shinycssloaders (>= 1.1.0), SnowballC,
+        stringdist, stringi, stringr, tibble, tidyr, tidytext,
+        visNetwork, xml2
 Suggests: knitr, ragg, rmarkdown, testthat (>= 3.0.0), wordcloud2
 NeedsCompilation: no
 Config/testthat/edition: 3
-Config/roxygen2/version: 8.1.0
-Packaged: 2026-08-28 19:36:08 UTC; massimoaria
+Config/roxygen2/version: 8.1.1
+Packaged: 2026-11-30 14:36:37 UTC; massimoaria
 Author: Massimo Aria [cre, aut, cph] (ORCID:
     <https://orcid.org/0000-0002-8517-9411>),
   Corrado Cuccurullo [aut] (ORCID:
     <https://orcid.org/0000-0002-7401-8575>)
 Maintainer: Massimo Aria <aria@unina.it>
 Repository: CRAN
-Date/Publication: 2026-08-29 12:40:02 UTC
-Built: R 4.6.1; ; 2026-08-30 15:34:39 UTC; windows
+Date/Publication: 2026-11-30 15:20:02 UTC
+Built: R 4.6.1; ; 2026-12-01 03:32:13 UTC; windows

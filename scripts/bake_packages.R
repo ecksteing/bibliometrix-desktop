@@ -1,7 +1,8 @@
 # scripts/bake_packages.R
-# Pre-install bibliometrix and dependencies as Windows binaries into the
-# bundled R-Portable library. Run this on the build machine before compiling
-# the installer so end users never need Rtools.
+# Pre-install bibliometrix and dependencies into the bundled R-Portable library.
+# Dependencies are CRAN Windows binaries; bibliometrix itself may be installed
+# from CRAN source when the Windows binary lags and NeedsCompilation is "no"
+# (build machine only — runtime updates in launch_app.R remain binary-only).
 #
 #
 # Usage (from repo root), either layout:
@@ -73,28 +74,51 @@ if (!requireNamespace("bibliometrix", quietly = TRUE, lib.loc = lib)) {
   stop("bibliometrix failed to install into the portable library.", call. = FALSE)
 }
 
-ver <- as.character(utils::packageVersion("bibliometrix", lib.loc = lib))
-message("SUCCESS: bibliometrix ", ver, " is baked into R-Portable.")
-
-# Warn when CRAN's binary for this R version lags the source release.
-tryCatch({
-  ap <- available.packages(
+upgrade_bibliometrix_from_source_if_needed <- function(current_ver) {
+  ap <- tryCatch(
+    utils::available.packages(
+      repos = cran_repo,
+      type = "source",
+      filters = c("R_version", "OS_type", "subarch")
+    ),
+    error = function(e) NULL
+  )
+  if (is.null(ap) || !"bibliometrix" %in% rownames(ap)) {
+    return(invisible(FALSE))
+  }
+  src_ver <- ap["bibliometrix", "Version"]
+  if (package_version(src_ver) <= package_version(current_ver)) {
+    return(invisible(FALSE))
+  }
+  needs <- tolower(ap["bibliometrix", "NeedsCompilation"] %||% "")
+  if (!identical(needs, "no")) {
+    warning(
+      "Bundled bibliometrix ", current_ver, " is behind CRAN source ", src_ver, ".\n",
+      "The source package needs compilation; CRAN has no newer Windows binary for ",
+      R.version.string, " yet. End users still receive binaries only at runtime.",
+      call. = FALSE
+    )
+    return(invisible(FALSE))
+  }
+  message(
+    "CRAN Windows binary is ", current_ver, "; CRAN source is ", src_ver,
+    ". Installing bibliometrix from source (NeedsCompilation: no; build machine only)."
+  )
+  utils::install.packages(
+    "bibliometrix",
+    lib = lib,
     repos = cran_repo,
     type = "source",
-    filters = c("R_version", "OS_type", "subarch")
+    dependencies = FALSE
   )
-  if ("bibliometrix" %in% rownames(ap)) {
-    src_ver <- ap["bibliometrix", "Version"]
-    if (package_version(src_ver) > package_version(ver)) {
-      warning(
-        "Bundled bibliometrix ", ver, " is behind CRAN source ", src_ver, ".\n",
-        "CRAN has no newer Windows binary for this R (", R.version.string, ").\n",
-        "Upgrade R-Portable to a current R release, then re-run this script ",
-        "to ship a newer bibliometrix without requiring Rtools for end users.",
-        call. = FALSE
-      )
-    }
-  }
-}, error = function(e) invisible(NULL))
+  invisible(TRUE)
+}
+
+`%||%` <- function(x, y) if (is.null(x) || length(x) < 1L || is.na(x) || !nzchar(x)) y else x
+
+ver <- as.character(utils::packageVersion("bibliometrix", lib.loc = lib))
+upgrade_bibliometrix_from_source_if_needed(ver)
+ver <- as.character(utils::packageVersion("bibliometrix", lib.loc = lib))
+message("SUCCESS: bibliometrix ", ver, " is baked into R-Portable.")
 
 message("Optional: run scripts/trim_r_portable.ps1 to shrink the installer.")

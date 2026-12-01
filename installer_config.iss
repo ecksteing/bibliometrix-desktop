@@ -1,7 +1,7 @@
 ; installer_config.iss
 ; Builds the Windows installer for Bibliometrix Desktop.
-; Prerequisites: PyInstaller --onedir output staged as run_bibliometrix.exe +
-; _internal\ at the repo root, and R-Portable prepared with
+; Prerequisites: PyInstaller --onedir output (build_windows.ps1 uses %LOCALAPPDATA%
+; by default) and R-Portable prepared with
 ; scripts/bake_packages.R (binary packages preinstalled).
 
 ; --- Read version dynamically from version.txt ---
@@ -13,6 +13,11 @@
 #define MyAppPublisher "Gary Eckstein"
 #define MyAppURL "https://github.com/ecksteing/bibliometrix-desktop"
 #define MyAppExeName "run_bibliometrix.exe"
+; Set by build_windows.ps1: absolute path to PyInstaller's onedir output (off Google Drive).
+; Fallback for manual compiles: repo-root dist\run_bibliometrix.
+#ifndef LauncherDir
+  #define LauncherDir "dist\run_bibliometrix"
+#endif
 
 [Setup]
 ; IMPORTANT: keep this GUID stable across releases so upgrades/uninstall work.
@@ -53,8 +58,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "run_bibliometrix.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "_internal\*"; DestDir: "{app}\_internal"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#LauncherDir}\run_bibliometrix.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#LauncherDir}\_internal\*"; DestDir: "{app}\_internal"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "launch_app.R"; DestDir: "{app}"; Flags: ignoreversion
 Source: "check_update_background.R"; DestDir: "{app}"; Flags: ignoreversion
 Source: "loading.html"; DestDir: "{app}"; Flags: ignoreversion

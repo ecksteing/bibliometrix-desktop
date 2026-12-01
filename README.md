@@ -95,13 +95,14 @@ This will:
 
 1. Bake `bibliometrix` (CRAN binaries) into `R-Portable` via `scripts/bake_packages.R`
 2. Trim non-runtime docs/tests/Tcl trees via `scripts/trim_r_portable.ps1`
-3. Compile the onedir launcher with PyInstaller (`--onedir --noconsole`) and stage `run_bibliometrix.exe` + `_internal\` at the repo root
+3. Compile the onedir launcher with PyInstaller (`--onedir --noconsole`); output goes under `%LOCALAPPDATA%\BibliometrixDesktop\pyinstaller\` (avoids Google Drive copy errors)
 4. Compile `installer_config.iss` into `Output\BibliometrixDesktopSetup_<version>.exe`
 
 Useful flags:
 
 - `-SkipBake` - skip package baking (only if already baked)
 - `-SkipInstaller` - build the launcher exe only
+- `-StageToRepoRoot` - copy exe + `_internal` to repo root (often fails if the repo is on Google Drive; use `python run_bibliometrix.py` to test instead)
 
 ### Manual steps (equivalent)
 

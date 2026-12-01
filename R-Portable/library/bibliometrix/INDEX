@@ -28,6 +28,7 @@ countries               Index of Countries.
 couplingMap             Coupling Analysis
 customTheme             Custom Theme variables for Biblioshiny.
 dominance               Authors' dominance ranking
+dominancePlot           Plot the authors' dominance ranking
 duplicatedMatching      Searching of duplicated records in a
                         bibliographic database
 fieldByYear             Field Tag distribution by Year
@@ -62,6 +63,8 @@ plot.bibliodendrogram   Plotting dendrogram resulting from Conceptual
                         Structure Analysis
 plot.bibliometrix       Plotting bibliometric analysis results
 plotThematicEvolution   Plot a Thematic Evolution Analysis
+plotThematicLayers      Plot a Thematic Evolution as stacked thematic
+                        maps
 print_author_works_summary
                         Print Summary of Author Works Search
 readFiles               DEPRECATED: Load a sequence of ISI or SCOPUS
@@ -71,6 +74,8 @@ rpys                    Reference Publication Year Spectroscopy
 sourceGrowth            Number of documents published annually per Top
                         Sources
 splitCommunities        Splitting Network communities
+splitReferenceVariant   Separate a variant from the citation it was
+                        merged into
 stopwords               List of English stopwords.
 summary.bibliometrix    Summarizing bibliometric analysis results
 summary.bibliometrix_netstat

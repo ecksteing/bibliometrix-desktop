@@ -501,7 +501,7 @@ To ensure the functionality of Biblioshiny,
           time = 0.3
         )
         shinyjs::show(
-          "menu-clustering",
+          "menu-coupling",
           anim = TRUE,
           animType = "fade",
           time = 0.3
@@ -1406,8 +1406,28 @@ To ensure the functionality of Biblioshiny,
     }
     inFile <- input$file1
 
-    if (!is.null(inFile) & input$load == "import") {
-      ext <- tools::file_ext(inFile$datapath)
+    if (is.null(inFile)) return(NULL)
+    # Stop before any conversion when the file does not fit the chosen mode or
+    # database, and tell the user which settings to choose.
+    ext <- tryCatch(
+      checkUploadFormat(inFile, input$load, input$dbsource),
+      error = function(e) {
+        showModal(modalDialog(
+          title = tags$strong(icon("exclamation-triangle"), " Wrong file format"),
+          tags$p(conditionMessage(e)),
+          footer = modalButton("OK"),
+          easyClose = TRUE
+        ))
+        NULL
+      }
+    )
+    if (is.null(ext)) return(NULL)
+    M <- NULL
+
+    # A conversion error (an empty export, a file of another database, ...)
+    # is shown in a dialog, and the current collection is kept.
+    imported <- tryCatch({
+    if (input$load == "import") {
 
       ## ---- max.rows check ----
       if (is.finite(max_rows)) {
@@ -2215,8 +2235,7 @@ To ensure the functionality of Biblioshiny,
           )
         }
       )
-    } else if (!is.null(inFile) & input$load == "load") {
-      ext <- tolower(tools::file_ext(inFile$datapath))
+    } else if (input$load == "load") {
 
       ## ---- max.rows check for load ----
       if (is.finite(max_rows)) {
@@ -2300,7 +2319,26 @@ To ensure the functionality of Biblioshiny,
           M <- readRDS(inFile$datapath)
         }
       )
-    } else if (is.null(inFile)) {
+    }
+    TRUE
+    }, error = function(e) {
+      showModal(modalDialog(
+        title = tags$strong(icon("exclamation-triangle"), " Import failed"),
+        tags$p(conditionMessage(e)),
+        footer = modalButton("OK"),
+        easyClose = TRUE
+      ))
+      FALSE
+    })
+    if (!isTRUE(imported)) return(NULL)
+
+    # An unmatched format used to reach names(M) below without ever creating M.
+    # Keep the current collection when an upload cannot produce a new one.
+    if (!is.data.frame(M) || nrow(M) == 0) {
+      showNotification(
+        "No records were imported. Check the file format and source database.",
+        type = "error", duration = NULL
+      )
       return(NULL)
     }
 
@@ -3907,7 +3945,8 @@ To ensure the functionality of Biblioshiny,
         results <- applyReferenceMatching(
           M = values$M,
           threshold = input$refMatch_threshold,
-          method = input$refMatch_method
+          method = input$refMatch_method,
+          merge_editions = isTRUE(input$refMatch_mergeEditions)
         )
 
         refMatch_results(results)
@@ -4142,13 +4181,19 @@ To ensure the functionality of Biblioshiny,
             values$M$CR_original <- values$M$CR
           }
 
+          # Documents none of whose references survives the matching are
+          # absent from CR_normalized: they keep their original CR (#696)
           values$M <- values$M %>%
-            mutate(CR_original = CR) %>%
-            select(-CR) %>%
             left_join(
-              refMatch_results()$CR_normalized %>% select(SR, CR),
+              refMatch_results()$CR_normalized %>% select(SR, CR_norm = CR),
               by = "SR"
-            )
+            ) %>%
+            mutate(CR = coalesce(CR_norm, CR)) %>%
+            select(-CR_norm)
+
+          # Fields derived from CR would still describe the references before the
+          # matching: the analyses that need them extract them again.
+          values$M <- values$M[, setdiff(names(values$M), c("CR_AU", "CR_SO")), drop = FALSE]
 
           if (input$refMatch_addStats) {
             stats <- refMatch_results()$CR_normalized %>%
@@ -4675,19 +4720,63 @@ To ensure the functionality of Biblioshiny,
 
     variants <- refMatch_results()$full_data %>%
       filter(CR_canonical == selected_citation) %>%
-      select(Variant = CR) %>%
-      group_by(Variant) %>%
-      summarise(Count = n(), .groups = "drop") %>%
-      arrange(desc(Count))
+      group_by(Variant = CR) %>%
+      summarise(
+        Count = n(),
+        Similarity = first(similarity),
+        .groups = "drop"
+      ) %>%
+      arrange(Similarity, desc(Count))
 
-    HTML(htmlBoxFormat(
-      variants,
-      nrow = 10,
-      title = paste0("Variants of: ", substr(selected_citation, 1, 80), "..."),
-      right = "Count",
-      numeric = "Count",
-      scrollX = TRUE
-    ))
+    tagList(
+      HTML(htmlBoxFormat(
+        variants,
+        nrow = 10,
+        title = paste0("Variants of: ", substr(selected_citation, 1, 80), "..."),
+        right = c("Count", "Similarity"),
+        numeric = c("Count", "Similarity"),
+        scrollX = TRUE
+      )),
+      if (nrow(variants) > 1) {
+        fluidRow(
+          column(
+            9,
+            selectInput(
+              "refMatch_splitVariant",
+              "Wrongly merged? Separate this variant:",
+              choices = variants$Variant,
+              width = "100%"
+            )
+          ),
+          column(
+            3,
+            div(
+              style = "margin-top: 25px;",
+              actionButton("refMatch_split", "Separate", icon = icon("unlink"))
+            )
+          )
+        )
+      }
+    )
+  })
+
+  # Undo one merge, without running the matching again
+  observeEvent(input$refMatch_split, {
+    req(refMatch_results(), input$refMatch_splitVariant)
+    results <- tryCatch(
+      splitReferenceVariant(refMatch_results(), input$refMatch_splitVariant),
+      error = function(e) {
+        showNotification(conditionMessage(e), type = "error", duration = 10)
+        NULL
+      }
+    )
+    req(results)
+    refMatch_results(results)
+    showNotification(
+      "The variant is now a work of its own. Apply the normalized citations to use this result.",
+      type = "message",
+      duration = 6
+    )
   })
 
   # Download handlers
@@ -4719,12 +4808,16 @@ To ensure the functionality of Biblioshiny,
             M_normalized$CR_original <- M_normalized$CR
           }
 
+          # Documents absent from CR_normalized keep their original CR (#696)
           M_normalized <- M_normalized %>%
-            select(-CR) %>%
             left_join(
-              refMatch_results()$CR_normalized %>% select(SR, CR),
+              refMatch_results()$CR_normalized %>% select(SR, CR_norm = CR),
               by = "SR"
-            )
+            ) %>%
+            mutate(CR = coalesce(CR_norm, CR)) %>%
+            select(-CR_norm)
+
+          M_normalized <- M_normalized[, setdiff(names(M_normalized), c("CR_AU", "CR_SO")), drop = FALSE]
 
           if (input$refMatch_addStats) {
             stats <- refMatch_results()$CR_normalized %>%
@@ -5908,11 +6001,11 @@ To ensure the functionality of Biblioshiny,
 
     names(Y) = c("Year", "Freq")
     x <- c(
-      max(Y$Year) - 0.02 - diff(range(Y$Year)) * 0.125,
+      max(Y$Year) - 0.02 - logoDelta(Y$Year, frac = 0.125),
       max(Y$Year) - 0.02
     ) +
       1
-    y <- c(min(Y$Freq), min(Y$Freq) + diff(range(Y$Freq)) * 0.125)
+    y <- c(min(Y$Freq), min(Y$Freq) + logoDelta(Y$Freq, frac = 0.125))
 
     g = ggplot2::ggplot(
       Y,
@@ -6027,13 +6120,13 @@ To ensure the functionality of Biblioshiny,
     Table2$group = "A"
 
     x <- c(
-      max(Table2$Year) - 0.02 - diff(range(Table2$Year)) * 0.125,
+      max(Table2$Year) - 0.02 - logoDelta(Table2$Year, frac = 0.125),
       max(Table2$Year) - 0.02
     ) +
       1
     y <- c(
       min(Table2$MeanTCperYear),
-      min(Table2$MeanTCperYear) + diff(range(Table2$MeanTCperYear)) * 0.125
+      min(Table2$MeanTCperYear) + logoDelta(Table2$MeanTCperYear, frac = 0.125)
     )
 
     g <- ggplot(
@@ -6867,10 +6960,10 @@ To ensure the functionality of Biblioshiny,
 
     x <- c(
       min(values$SODF$Year) + 0.02,
-      min(values$SODF$Year) + 0.02 + diff(range(values$SODF$Year)) * 0.15
+      min(values$SODF$Year) + 0.02 + logoDelta(values$SODF$Year, frac = 0.15)
     )
     y <- c(
-      max(values$SODF$Freq) - diff(range(values$SODF$Freq)) * 0.15,
+      max(values$SODF$Freq) - logoDelta(values$SODF$Freq, frac = 0.15),
       max(values$SODF$Freq)
     )
 
@@ -7131,9 +7224,7 @@ To ensure the functionality of Biblioshiny,
           })
           values$authorGlobalCard <- authorGlobalProfile
 
-          local_author <- values$author_data %>%
-            dplyr::filter(AUid == selected_author) %>%
-            pull(display_name)
+          local_author <- localAuthorName(values$author_data, selected_author)
 
           local_data <- values$M[
             gregexpr(selected_author, values$M$AU) > -1,
@@ -7158,11 +7249,7 @@ To ensure the functionality of Biblioshiny,
             authorLocalProfile
           })
           values$authorLocalCard <- authorLocalProfile
-          values$authorProfileName <- if (length(local_author) > 0) {
-            local_author[1]
-          } else {
-            selected_author
-          }
+          values$authorProfileName <- local_author
         },
         error = function(e) {
           # Manage the error
@@ -7435,9 +7522,7 @@ To ensure the functionality of Biblioshiny,
         authorGlobalProfile
       })
 
-      local_author <- values$author_data %>%
-        dplyr::filter(AUid == selected_author) %>%
-        pull(display_name)
+      local_author <- localAuthorName(values$author_data, selected_author)
 
       local_data <- values$M[gregexpr(selected_author, values$M$AU) > -1, ] %>%
         mutate(TI = to_title_case(TI), SO = to_title_case(SO))
@@ -7648,6 +7733,95 @@ To ensure the functionality of Biblioshiny,
       )
       values$wb <- wb
       popUp(title = "Authors' Local Impact", type = "success")
+      values$myChoices <- sheets(values$wb)
+    } else {
+      popUp(type = "error")
+    }
+  })
+
+  ### Authors' Dominance ----
+  DOMAuthors <- eventReactive(input$applyDominance, {
+    DF <- dominance(values$M, k = input$dominanceK)
+    if (!is.data.frame(DF) || nrow(DF) == 0) {
+      values$DOM <- NULL
+      values$DOMplot <- NULL
+      showNotification(
+        "No author with a multi-authored document: the Dominance Factor is not defined.",
+        type = "warning",
+        duration = 8
+      )
+      req(FALSE)
+    }
+    values$DOM <- DF
+    values$DOMplot <- dominancePlot(DF)
+    DF
+  })
+
+  output$DOMplot.save <- downloadHandler(
+    filename = function() {
+      paste("AuthorsDominance-", Sys.Date(), ".png", sep = "")
+    },
+    content <- function(file) {
+      req(values$DOMplot)
+      safe_ggsave(
+        filename = file,
+        plot = values$DOMplot,
+        dpi = values$dpi,
+        height = values$h,
+        width = values$h * values$aspect,
+        bg = "white"
+      )
+    },
+    contentType = "png"
+  )
+
+  output$dominancePlot <- renderPlotly({
+    DF <- DOMAuthors()
+    # plotly cannot draw the logo; the names hidden to avoid overlaps are on hover
+    plot.ly(
+      dominancePlot(DF, logo = FALSE),
+      flip = FALSE,
+      side = "r",
+      aspectratio = 1.4,
+      size = 0.10
+    )
+  })
+
+  output$dominanceTable <- renderUI({
+    DOMAuthors()
+    renderBibliobox(
+      values$DOM,
+      nrow = 10,
+      filename = "Authors_Dominance",
+      pagelength = TRUE,
+      left = NULL,
+      right = NULL,
+      numeric = 2,
+      dom = FALSE,
+      size = '100%',
+      filter = "top",
+      columnShort = NULL,
+      columnSmall = NULL,
+      round = 3,
+      title = "",
+      button = TRUE,
+      escape = FALSE,
+      selection = FALSE
+    )
+  })
+
+  observeEvent(input$reportDominance, {
+    if (!is.null(values$DOM)) {
+      list_df <- list(values$DOM)
+      list_plot <- list(values$DOMplot)
+      wb <- addSheetToReport(
+        list_df,
+        list_plot,
+        sheetname = "AuthorsDominance",
+        wb = values$wb
+      )
+      values$wb <- wb
+      popUp(title = "Authors' Dominance", type = "success")
       values$myChoices <- sheets(values$wb)
     } else {
       popUp(type = "error")
@@ -8249,9 +8423,9 @@ To ensure the functionality of Biblioshiny,
           dplyr::slice_head(n = k) %>%
           dplyr::select(Country, SCP, MCP)
         xx <- xx[order(-(xx$SCP + xx$MCP)), ]
-        xx1 <- cbind(xx[, 1:2], rep("SCP", k))
+        xx1 <- cbind(xx[, 1:2], rep("SCP", nrow(xx)))
         names(xx1) <- c("Country", "Freq", "Collaboration")
-        xx2 <- cbind(xx[, c(1, 3)], rep("MCP", k))
+        xx2 <- cbind(xx[, c(1, 3)], rep("MCP", nrow(xx)))
         names(xx2) <- c("Country", "Freq", "Collaboration")
         xx <- rbind(xx2, xx1)
         xx$Country <- factor(xx$Country, levels = xx$Country[1:nrow(xx2)])
@@ -8261,7 +8435,7 @@ To ensure the functionality of Biblioshiny,
           dplyr::summarize(Freq = sum(Freq))
         x <- c(0.5, 0.5 + length(levels(xx2$Country)) * 0.125) + 1
         y <- c(
-          max(xx2$Freq) - 0.02 - diff(range(xx2$Freq)) * 0.125,
+          max(xx2$Freq) - 0.02 - logoDelta(xx2$Freq, frac = 0.125),
           max(xx2$Freq) - 0.02
         )
 
@@ -10402,10 +10576,10 @@ To ensure the functionality of Biblioshiny,
 
     x <- c(
       min(values$DF$Year) + 0.02,
-      min(values$DF$Year) + 0.02 + diff(range(values$DF$Year)) * 0.20
+      min(values$DF$Year) + 0.02 + logoDelta(values$DF$Year, frac = 0.20)
     )
     y <- c(
-      max(values$DF$Freq) - diff(range(values$DF$Freq)) * 0.20,
+      max(values$DF$Freq) - logoDelta(values$DF$Freq, frac = 0.20),
       max(values$DF$Freq)
     )
 
@@ -10879,24 +11053,32 @@ To ensure the functionality of Biblioshiny,
     req(values$CM)
     #cmData=values$CM$clusters[,c(7,1:4,6)]
     cmData <- values$CM$clusters
-    renderBibliobox(
-      cmData,
-      nrow = 10,
-      filename = "CouplingMap_Clusters",
-      pagelength = TRUE,
-      left = NULL,
-      right = NULL,
-      numeric = 4:5,
-      dom = FALSE,
-      size = '100%',
-      filter = "top",
-      columnShort = NULL,
-      columnSmall = NULL,
-      round = 3,
-      title = "",
-      button = TRUE,
-      escape = FALSE,
-      selection = FALSE
+    Q <- values$CM$modularity
+    tagList(
+      tags$p(
+        style = "font-size:14px; margin-top:10px; margin-bottom:10px;",
+        tags$b("Community Detection Modularity (Q): "),
+        round(Q, 4)
+      ),
+      renderBibliobox(
+        cmData,
+        nrow = 10,
+        filename = "CouplingMap_Clusters",
+        pagelength = TRUE,
+        left = NULL,
+        right = NULL,
+        numeric = 4:5,
+        dom = FALSE,
+        size = '100%',
+        filter = "top",
+        columnShort = NULL,
+        columnSmall = NULL,
+        round = 3,
+        title = "",
+        button = TRUE,
+        escape = FALSE,
+        selection = FALSE
+      )
     )
   })
 
@@ -10917,6 +11099,218 @@ To ensure the functionality of Biblioshiny,
     } else {
       popUp(type = "error")
     }
+  })
+
+  ## Coupling Network ----
+  ## Document/author/source/country coupling via biblioNetwork(analysis="coupling")
+  ## + networkPlot + igraph2vis (same rendering pipeline as the co-occurrence net).
+
+  ## When coupling is computed "by references", every node is a document whose
+  ## label is its SR identifier. This helper resolves each SR to the article's
+  ## title, authors and DOI (joined from the loaded collection M) so the same
+  ## metadata can feed both the cluster table and the network node tooltips.
+  couplingDocMetadata <- function(M, ids) {
+    ids <- as.character(ids)
+    idx <- match(toupper(ids), toupper(M$SR))
+    getf <- function(f) {
+      if (f %in% names(M)) M[[f]][idx] else rep(NA_character_, length(ids))
+    }
+    ti <- getf("TI")
+    au <- getf("AU")
+    di <- getf("DI")
+    ti <- ifelse(is.na(ti) | ti == "", "", tools::toTitleCase(tolower(ti)))
+    au <- ifelse(is.na(au) | au == "", "", gsub("\\s*;\\s*", "; ", au))
+    di <- ifelse(is.na(di) | toupper(di) %in% c("NA", ""), NA_character_, di)
+    ## canonical SR casing from M (networkPlot lowercases node names)
+    sr <- ifelse(is.na(idx), ids, M$SR[idx])
+    data.frame(
+      SR = sr,
+      Title = ti,
+      Authors = au,
+      DOI = di,
+      stringsAsFactors = FALSE
+    )
+  }
+
+  observeEvent(input$applyCpl, {
+    if (is.null(values$M) || !nrow(values$M)) {
+      showNotification(
+        "Load a collection first.",
+        type = "warning",
+        duration = 4
+      )
+      return(NULL)
+    }
+    shinyjs::disable("applyCpl")
+    net <- switch(
+      input$cplField,
+      references = "references",
+      authors = "authors",
+      sources = "sources",
+      "references"
+    )
+    tryCatch(
+      {
+        M_data <- values$M
+        ## n = NULL -> full coupling matrix (the node count is the matrix dimension,
+        ## i.e. all documents/units, NOT the number of coupling references).
+        ## networkPlot(n = ...) then keeps the top input$cplNodes nodes by degree.
+        ## shortlabel = FALSE keeps the full SR identifier as the node name (only
+        ## relevant for network = "references"), so the node label IS the paper SR
+        ## and joins cleanly with M to resolve title/authors/DOI.
+        NetMatrix <- biblioNetwork(
+          M_data,
+          analysis = "coupling",
+          network = net,
+          n = NULL,
+          sep = ";",
+          shortlabel = FALSE
+        )
+        label.n <- min(input$cplLabels, input$cplNodes)
+        normalize <- if (input$cplnormalize == "none") {
+          NULL
+        } else {
+          input$cplnormalize
+        }
+        cplnet <- networkPlot(
+          NetMatrix,
+          n = input$cplNodes,
+          normalize = normalize,
+          Title = "Coupling Network",
+          type = input$cpllayout,
+          size.cex = TRUE,
+          size = 5,
+          remove.multiple = FALSE,
+          edgesize = input$cpledgesize * 3,
+          labelsize = input$cpllabelsize,
+          label.cex = (input$cpllabel.cex == "Yes"),
+          label.n = label.n,
+          edges.min = input$cpledges.min,
+          label.color = FALSE,
+          curved = (input$cpl.curved == "Yes"),
+          alpha = input$cplAlpha,
+          cluster = input$cplCluster,
+          remove.isolates = (input$cpl.isolates == "yes"),
+          community.repulsion = input$cpl.repulsion / 2,
+          seed = values$random_seed,
+          verbose = FALSE
+        )
+        values$cplnet <- cplnet
+
+        ## Coupling "by references" -> nodes are documents (SR). Enrich the cluster
+        ## table with title/authors/DOI and build rich HTML tooltips for the nodes.
+        nodeTitles <- NULL
+        clusterTable <- cplnet$cluster_res
+        if (identical(net, "references")) {
+          gids <- igraph::V(cplnet$graph)$name
+          meta <- couplingDocMetadata(M_data, gids)
+          nodeTitles <- setNames(
+            paste0(
+              "<div style='max-width:340px; white-space:normal;'>",
+              ifelse(
+                meta$Title == "",
+                "",
+                paste0("<b>", htmltools::htmlEscape(meta$Title), "</b><br>")
+              ),
+              ifelse(
+                meta$Authors == "",
+                "",
+                paste0("<i>", htmltools::htmlEscape(meta$Authors), "</i><br>")
+              ),
+              ifelse(
+                is.na(meta$DOI),
+                "",
+                paste0(
+                  "<a href='https://doi.org/",
+                  meta$DOI,
+                  "' target='_blank'>doi:",
+                  meta$DOI,
+                  "</a>"
+                )
+              ),
+              "</div>"
+            ),
+            gids
+          )
+          ## Cluster table: prepend Title/Authors/DOI (DOI as a clickable link).
+          tmeta <- couplingDocMetadata(M_data, clusterTable$vertex)
+          doiLink <- ifelse(
+            is.na(tmeta$DOI),
+            "",
+            paste0(
+              "<a href='https://doi.org/",
+              tmeta$DOI,
+              "' target='_blank'>",
+              tmeta$DOI,
+              "</a>"
+            )
+          )
+          clusterTable <- cbind(
+            data.frame(
+              Document = tmeta$SR,
+              Title = htmltools::htmlEscape(tmeta$Title),
+              Authors = htmltools::htmlEscape(tmeta$Authors),
+              DOI = doiLink,
+              stringsAsFactors = FALSE
+            ),
+            clusterTable[, setdiff(names(clusterTable), "vertex"), drop = FALSE]
+          )
+        }
+        values$cplClusterTable <- clusterTable
+
+        values$CPLnetwork <- igraph2vis(
+          g = cplnet$graph,
+          curved = (input$cpl.curved == "Yes"),
+          labelsize = input$cpllabelsize,
+          opacity = input$cplAlpha,
+          type = input$cpllayout,
+          shape = input$cpl.shape,
+          net = cplnet,
+          shadow = TRUE,
+          edgesize = input$cpledgesize,
+          noOverlap = TRUE,
+          nodeTitles = nodeTitles
+        )
+      },
+      error = function(err) {
+        showNotification(
+          paste("Coupling Network error:", conditionMessage(err)),
+          type = "error",
+          duration = 8
+        )
+      }
+    )
+    shinyjs::enable("applyCpl")
+  })
+
+  output$CPLPlot <- renderVisNetwork({
+    req(values$CPLnetwork$VIS)
+    values$CPLnetwork$VIS
+  })
+
+  output$CPLTable <- renderUI({
+    req(values$cplClusterTable)
+    renderBibliobox(
+      values$cplClusterTable,
+      nrow = 10,
+      filename = "Coupling_Network",
+      pagelength = TRUE,
+      dom = TRUE,
+      size = "70%",
+      filter = "top",
+      columnShort = NULL,
+      columnSmall = NULL,
+      round = 3,
+      title = "",
+      button = TRUE,
+      escape = FALSE,
+      selection = FALSE,
+      scrollX = TRUE
+    )
+  })
+
+  output$CPLGeminiUI <- renderUI({
+    geminiOutput(title = "", content = values$cplGemini, values)
   })
 
   # CONCEPTUAL STRUCTURE ----
@@ -11177,23 +11571,13 @@ To ensure the functionality of Biblioshiny,
           !is.null(cocnet$cluster_res) &&
             nrow(cocnet$cluster_res) > 0
         ) {
-          occ <- diag(as.matrix(NetWords))
-          words_coc <- data.frame(
-            Words = cocnet$cluster_res$vertex,
-            Cluster_Label = paste(
-              "Cluster",
-              cocnet$cluster_res$cluster
-            ),
-            pagerank_centrality = cocnet$cluster_res$pagerank_centrality,
-            stringsAsFactors = FALSE
+          # occurrences and PageRank within the cluster, as the
+          # memberships of the thematic map
+          words_coc <- bibliometrix:::clusterWords(
+            NetWords,
+            cocnet$cluster_res
           )
-          words_coc$Occurrences <- occ[match(
-            words_coc$Words,
-            rownames(NetWords)
-          )]
-          words_coc$Occurrences[
-            is.na(words_coc$Occurrences) | words_coc$Occurrences == 0
-          ] <- 1
+          words_coc$Cluster_Label <- paste("Cluster", words_coc$cluster)
           bibliometrix:::clusterAssignment(
             M_data,
             words = words_coc,
@@ -11210,10 +11594,9 @@ To ensure the functionality of Biblioshiny,
     )
     if (!is.null(cocDTC)) {
       ## simplified frame for Biblio AI (same structure as Thematic Map)
-      values$cocnet$doc2clust <- cocDTC[, c(
-        "Assigned_cluster",
-        "SR",
-        "pagerank"
+      values$cocnet$doc2clust <- cocDTC[, intersect(
+        c("Assigned_cluster", "SR", "TI", "PY", "TC", "pagerank"),
+        names(cocDTC)
       )]
       ## display table: clickable DOI + readable column names
       cocDTC$DI <- paste0(
@@ -12019,7 +12402,7 @@ To ensure the functionality of Biblioshiny,
     }
     values$TM <- TM
     values$TM$doc2clust <- TM$documentToClusters %>%
-      select(Assigned_cluster, SR, pagerank)
+      select(Assigned_cluster, SR, any_of(c("TI", "PY", "TC")), pagerank)
     values$TM$documentToClusters$DI <- paste0(
       '<a href=\"https://doi.org/',
       TM$documentToClusters$DI,
@@ -12047,14 +12430,15 @@ To ensure the functionality of Biblioshiny,
     )]
     values$TM$words <- values$TM$words[, -c(4, 6)]
     values$TM$clusters_orig <- values$TM$clusters
-    values$TM$clusters <- values$TM$clusters[, c(9, 5:8, 11)]
+    values$TM$clusters <- values$TM$clusters[, c(9, 5:8, 11, 12)]
     names(values$TM$clusters) <- c(
       "Cluster",
       "CallonCentrality",
       "CallonDensity",
       "RankCentrality",
       "RankDensity",
-      "ClusterFrequency"
+      "ClusterFrequency",
+      "FuzzyCardinality"
     )
     values$TMmap <- plot.ly(
       values$TM$map,
@@ -12392,7 +12776,8 @@ To ensure the functionality of Biblioshiny,
         synonyms = synonyms,
         seed = values$random_seed,
         alpha = input$TEalpha,
-        minFlow = input$minFlowTE
+        minFlow = input$minFlowTE,
+        topK = input$TEtopK
       )
 
       if (identical(cache_key, values$cache_TE_key)) {
@@ -12414,6 +12799,7 @@ To ensure the functionality of Biblioshiny,
       seed <- values$random_seed
       alpha <- input$TEalpha
       minFlow <- input$minFlowTE
+      topK <- input$TEtopK
 
       nexus <- tryCatch({
         withProgress(message = 'Thematic Evolution: computing...', value = 0, {
@@ -12431,7 +12817,10 @@ To ensure the functionality of Biblioshiny,
             remove.terms = remove.terms,
             synonyms = synonyms,
             seed = seed,
-            assign.evolution.colors = list(assign = TRUE, alpha = alpha)
+            alpha = alpha,
+            min.lineage = minFlow,
+            top.k = topK,
+            assign.evolution.colors = list(assign = TRUE)
           )
         })
       }, error = function(e) {
@@ -12449,12 +12838,22 @@ To ensure the functionality of Biblioshiny,
         return()
       }
       values$nexus <- nexus
+      # the layers need the clusters as thematicEvolution() returns them,
+      # before their columns are renamed for the tables below
+      # the links shown are those kept by the dual threshold
+      # (min.lineage, top.k) of thematicEvolution()
+      values$TElayers <- plotThematicLayers(nexus)
+      values$TElayersPlotly <- plotThematicLayers(
+        nexus,
+        interactive = TRUE
+      )
       for (i in 1:(length(yearSlices) + 1)) {
         values$nexus$TM[[i]]$words <- values$nexus$TM[[i]]$words[, -c(4, 6)]
         values$nexus$TM[[i]]$clusters <- values$nexus$TM[[i]]$clusters[, c(
           9,
           5:8,
-          11
+          11,
+          12
         )]
         names(values$nexus$TM[[i]]$clusters) <- c(
           "Cluster",
@@ -12462,7 +12861,8 @@ To ensure the functionality of Biblioshiny,
           "CallonDensity",
           "RankCentrality",
           "RankDensity",
-          "ClusterFrequency"
+          "ClusterFrequency",
+          "FuzzyCardinality"
         )
 
         values$nexus$TM[[i]]$documentToClusters$DI <- paste0(
@@ -12499,8 +12899,7 @@ To ensure the functionality of Biblioshiny,
       ]
       values$TEplot <- plotThematicEvolution(
         Nodes = values$nexus$Nodes,
-        Edges = values$nexus$Edges,
-        min.flow = minFlow
+        Edges = values$nexus$Edges
       )
       values$cache_TE_key <- cache_key
       values$TE_computing <- FALSE
@@ -12510,6 +12909,12 @@ To ensure the functionality of Biblioshiny,
   output$TEPlot <- plotly::renderPlotly({
     req(values$nexus)
     values$TEplot
+  })
+
+  # the thematic maps of the periods stacked, with the links between them
+  output$TELayersPlot <- plotly::renderPlotly({
+    req(values$TElayersPlotly)
+    values$TElayersPlotly
   })
 
   # gemini button for word network
@@ -12585,6 +12990,16 @@ To ensure the functionality of Biblioshiny,
       )
       plotlySankey2png(export_plot, filename = filenameTE,
         dpi = values$dpi, height = values$h)
+      fileLayers <- paste("ThematicEvolution-Layers_", Sys.Date(), ".png", sep = "")
+      safe_ggsave(
+        filename = fileLayers,
+        plot = values$TElayers,
+        dpi = values$dpi,
+        height = values$h,
+        width = values$h * 0.9,
+        bg = "white"
+      )
+      files <- c(files, fileLayers)
       zip::zip(file, files)
     },
     contentType = "zip"
@@ -12601,7 +13016,9 @@ To ensure the functionality of Biblioshiny,
       "Inclusion Index",
       "Occurrences",
       "Stability Index",
-      "PageRank Index"
+      "Importance Index",
+      "Lineage Strength",
+      "In Evolutionary Graph"
     )
     names(TEData)[seq_len(min(ncol(TEData), length(base_names)))] <-
       base_names[seq_len(min(ncol(TEData), length(base_names)))]
@@ -12612,7 +13029,7 @@ To ensure the functionality of Biblioshiny,
       pagelength = TRUE,
       left = NULL,
       right = NULL,
-      numeric = c(4, 5, 7, intersect(8, seq_len(ncol(TEData)))),
+      numeric = c(4, 5, 7, intersect(8:9, seq_len(ncol(TEData)))),
       dom = TRUE,
       size = '85%',
       filter = "top",
@@ -13169,6 +13586,22 @@ To ensure the functionality of Biblioshiny,
         values$list_file,
         c(sheetname = res$sheetname, values$fileTEplot, res$col)
       )
+      fileLayers <- file.path(
+        getWD(),
+        paste0("figureImage_", format(Sys.time(), "%Y%m%d_%H%M%S"), "_layers.png")
+      )
+      safe_ggsave(
+        filename = fileLayers,
+        plot = values$TElayers,
+        dpi = values$report_dpi,
+        height = values$h,
+        width = values$h * 0.9,
+        bg = "white"
+      )
+      values$list_file <- rbind(
+        values$list_file,
+        c(sheetname = res$sheetname, fileLayers, res$col)
+      )
 
       ## Periods
       L <- length(values$nexus$TM)
@@ -13223,6 +13656,7 @@ To ensure the functionality of Biblioshiny,
     cit_edgesize <- input$citedgesize
     cit_cluster <- input$cocitCluster
     cit_repulsion <- input$cocit.repulsion / 2
+    cit_normalize <- if (input$citnormalize == "none") NULL else input$citnormalize
     shortlabel <- (cit_shortlabel == "Yes")
 
     if (label.n > n) {
@@ -13241,7 +13675,9 @@ To ensure the functionality of Biblioshiny,
       values$citField <- cit_field
       values$citSep <- cit_sep
       values$citShortlabel <- cit_shortlabel
-      NetRefs <- switch(
+      # biblioNetwork() stops, naming the cause, when the field holds no item
+      # (e.g. cited authors or sources of references that are record identifiers)
+      NetRefs <- tryCatch(switch(
         cit_field,
         CR = {
           bibliometrix::biblioNetwork(
@@ -13287,7 +13723,12 @@ To ensure the functionality of Biblioshiny,
             sep = cit_sep
           )
         }
-      )
+      ), error = function(e) {
+        showNotification(paste("Co-citation Network error:", conditionMessage(e)), type = "error", duration = 10)
+        NULL
+      })
+      if (is.null(NetRefs)) values$NetRefs <- matrix(NA, 1, 1) # rebuild on the next run
+      req(NetRefs)
       values$NetRefs <- NetRefs
       values$Title <- switch(
         cit_field,
@@ -13304,7 +13745,7 @@ To ensure the functionality of Biblioshiny,
       withProgress(message = 'Co-citation Network: computing...', value = 0, {
         bibliometrix::networkPlot(
           NetRefs,
-          normalize = NULL,
+          normalize = cit_normalize,
           Title = net_title,
           type = cit_layout,
           size.cex = TRUE,
@@ -14370,6 +14811,7 @@ To ensure the functionality of Biblioshiny,
   observe({ .toggleDownloadBtn("AIplot.save", !is.null(values$AIplot)) })
   observe({ .toggleDownloadBtn("APOTplot.save", !is.null(values$AUProdOverTime)) })
   observe({ .toggleDownloadBtn("LLplot.save", !is.null(values$LLplot)) })
+  observe({ .toggleDownloadBtn("DOMplot.save", !is.null(values$DOMplot)) })
   observe({
     .toggleDownloadBtn(
       "exportAuthorCard",
@@ -14826,19 +15268,20 @@ To ensure the functionality of Biblioshiny,
         choices = list(
           "Free tier" = c(
             "Gemini 3.5 Flash Lite" = "3.5-flash-lite",
-            "Gemini 3.0 Flash" = "3-flash-preview",
+            "Gemini 3.8 Flash" = "3.8-flash",
+            "Gemini 3.6 Flash" = "3.6-flash",
             "Gemma 4 31B (experimental)" = "gemma-4-31b-it",
             "Gemma 4 26B (experimental)" = "gemma-4-26b-a4b-it"
           ),
           "Paid API key required" = c(
+            "Gemini 4 Argon" = "4-argon",
             "Gemini 3.1 Pro" = "3.1-pro-preview",
             "Gemini Pro Latest" = "pro-latest"
           ),
-          # Still served to keys created before Google retired the 2.5 family,
-          # so they stay selectable \u{2014} but they 404 on newer keys and must not
-          # be the default any more.
+          # Google still serves 2.5 Flash Lite to the keys that already used
+          # it, so it stays selectable, but newer keys get HTTP 404 and it must
+          # not be the default.
           "Legacy (not available for recently created API keys)" = c(
-            "Gemini 2.5 Flash" = "2.5-flash",
             "Gemini 2.5 Flash Lite" = "2.5-flash-lite"
           )
         ),
@@ -14849,46 +15292,27 @@ To ensure the functionality of Biblioshiny,
         )
       ),
       conditionalPanel(
-        condition = "input.gemini_api_model == '2.5-flash' || input.gemini_api_model == '2.5-flash-lite'",
+        condition = "input.gemini_api_model == '2.5-flash-lite'",
         helpText(strong(style = "color: #d9534f;", "Legacy model")),
         helpText(em(
-          "Google no longer serves the Gemini 2.5 family to API keys created",
-          " recently: those keys get \"this model is no longer available to",
+          "Google serves Gemini 2.5 Flash Lite only to API keys that already",
+          " used it: newer keys get \"this model is no longer available to",
           " new users\" (HTTP 404). Keep it only if it already works for you,",
           " otherwise choose a Gemini 3.x model."
         ))
       ),
       conditionalPanel(
-        condition = "input.gemini_api_model == '2.5-flash'",
-        helpText(strong("Free Tier Rate Limits:")),
+        condition = "input.gemini_api_model == '3.8-flash' || input.gemini_api_model == '3.6-flash'",
+        helpText(strong("Works with both free and paid API keys")),
         helpText(em(
-          "Request per Minutes: 10",
+          "Gemini 3.8 Flash is the newest Flash model; Gemini 3.6 Flash is the",
+          " previous one. Both give more thorough answers than Flash Lite,",
+          " with higher latency.",
           tags$br(),
-          "Requests per Day: 500",
+          "Latency time: Medium",
           tags$br(),
-          "Latency time: High"
-        ))
-      ),
-      conditionalPanel(
-        condition = "input.gemini_api_model == '2.5-flash-lite'",
-        helpText(strong("Free Tier Rate Limits:")),
-        helpText(em(
-          "Request per Minutes: 15",
-          tags$br(),
-          "Requests per Day: 500",
-          tags$br(),
-          "Latency time: Low"
-        ))
-      ),
-      conditionalPanel(
-        condition = "input.gemini_api_model == '3-flash-preview'",
-        helpText(strong("Free Tier Rate Limits:")),
-        helpText(em(
-          "Request per Minutes: 10",
-          tags$br(),
-          "Requests per Day: 500",
-          tags$br(),
-          "Latency time: Medium"
+          "Current rate limits depend on your key tier and are shown in",
+          " Google AI Studio (Rate limits)."
         ))
       ),
       conditionalPanel(
@@ -14905,10 +15329,12 @@ To ensure the functionality of Biblioshiny,
         ))
       ),
       conditionalPanel(
-        condition = "input.gemini_api_model == '3.1-pro-preview' || input.gemini_api_model == 'pro-latest'",
+        condition = "input.gemini_api_model == '4-argon' || input.gemini_api_model == '3.1-pro-preview' || input.gemini_api_model == 'pro-latest'",
         helpText(strong(style = "color: #d9534f;", "Paid API Key Required")),
         helpText(em(
-          "Pro models require a paid (non-free tier) API key.",
+          "Gemini 4 Argon and the Pro models require a paid (non-free tier) API key.",
+          tags$br(),
+          "Gemini 4 Argon is the most capable model for reasoning, and the slowest.",
           tags$br(),
           "Free tier API keys will not work with these models."
         ))
@@ -14939,11 +15365,11 @@ To ensure the functionality of Biblioshiny,
       values$gemini_output_size <- input$gemini_output_size
 
       # Alert for Pro models requiring paid API key
-      if (input$gemini_api_model %in% c("3.1-pro-preview", "pro-latest")) {
+      if (input$gemini_api_model %in% c("4-argon", "3.1-pro-preview", "pro-latest")) {
         showModal(modalDialog(
           title = "Paid API Key Required",
-          tags$p("The selected Pro model requires a ", tags$strong("paid (non-free tier)"), " Google AI API key."),
-          tags$p("Free tier API keys do not support Pro models. If you are using a free tier key, the API calls will fail."),
+          tags$p("The selected model requires a ", tags$strong("paid (non-free tier)"), " Google AI API key."),
+          tags$p("Free tier API keys do not support Gemini 4 Argon or the Pro models. If you are using a free tier key, the API calls will fail."),
           tags$p("You can upgrade your API key at: ", tags$a(href = "https://aistudio.google.com/apikey", target = "_blank", "Google AI Studio")),
           easyClose = TRUE,
           footer = modalButton("OK")
